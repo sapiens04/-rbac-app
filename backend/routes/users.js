@@ -59,8 +59,53 @@ router.get("/", requirePermission("users:read"), async (req, res) => {
 });
 
 
-router.post("/", requirePermission("users:create"), async (req, res) => { /* 2.4 
-*/ }); 
+const PASSWORD_RE = /^(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
+
+router.post("/", requirePermission("users:create"), async (req, res) => {
+  const body = req.body || {};
+  // 1. Allow-list: chỉ nhận các trường này
+  const details = notAllowedFields(body, ["email", "fullName", "phone", "password", "roleIds"]);
+  if (!body.password) details.push(detail("password", "REQUIRED", "Mật khẩu không được để trống."));
+  else if (!PASSWORD_RE.test(body.password))
+    details.push(detail("password", "WEAK_PASSWORD", "Mật khẩu tối thiểu 8 ký tự, có chữ hoa, chữ số và ký tự đặc biệt."));
+  if(body.roleIds !== undefined && (!Array.isArray(body.roleIds) || !body.roleIds.every((id) => isObjectId(id))))
+    details.push(detail("roleIds", "INVALID_VALUE", "roleIds phải là mảng objectId."));
+  if (details.length) return fail(res, 400, "VALIDATION_ERROR", "Dữ liệu đầu vào không hợp lệ.", details);
+
+  // 2. Vai trò: có roleIds -> cần roles:assign, mọi role phải tồn tại, không vượt quyền người gọi
+  let roles = [];
+  const roleIds = [...new Set(body.roleIds || [])];
+  if (roleIds.length) {
+    if (!req.permissions.has("roles:assign"))
+      return fail(res, 403, "FORBIDDEN", "Gán role khi tạo người dùng cần quyền roles:assign.");
+    roles = await Role.find({ _id: { $in: roleIds } });
+    if (roles.length !== roleIds.length)
+      return fail(res, 400, "ROLE_NOT_FOUND", "Có role không tồn tại trong roleIds.");
+    const escalation = missingPermissions(roles.flatMap((role) => role.permissions), req.permissions);
+    if (escalation.length)
+      return fail(res, 403, "PRIVILEGE_ESCALATION", "Không thể gán vai trò có quyền vượt quá quyền của bạn.",
+        escalation.map((permission) => detail("roleIds", "PRIVILEGE_ESCALATION", `Thiếu quyền ${permission}.`)));
+  } else {
+    roles = await Role.find({ code: "member" }); // mặc định
+  }
+
+  // 3. Email trùng -> 409 (kiểm tra trước để trả lỗi rõ ràng; unique index là lưới an toàn)
+  if (body.email && (await User.exists({ email: String(body.email).trim().toLowerCase() })))
+    return fail(res, 409, "EMAIL_ALREADY_EXISTS", "Email đã được sử dụng.");
+
+  // 4. Tạo – lỗi validation của schema được error handler chuyển thành 400
+  const user = await User.create({
+    email: body.email,
+    fullName: body.fullName,
+    phone: body.phone ?? null,
+    passwordHash: await bcrypt.hash(body.password, 10),
+    roles: roles.map((r) => r._id),
+  });
+  await user.populate("roles");
+  res.status(201).location(`${req.baseUrl}/${user._id}`).json(userView(user));
+});
+
+
 router.get("/:userId", requirePermission("users:read"), loadUser, (req, res) => res.json(userView(req.target))); 
 router.patch("/:userId", requirePermission("users:update"), loadUser, async (req, res) => { /* 2.5 */ }); 
 router.delete("/:userId", requirePermission("users:delete"), loadUser, async (req, res) => { /* 2.6 */ }); 
