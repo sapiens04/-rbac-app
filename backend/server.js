@@ -16,6 +16,28 @@ app.use(cors({
 }));
 app.use(express.json({ limit: "100kb" }));
 
+// Kết nối MongoDB dùng chung: chạy local thì kết nối 1 lần lúc khởi động;
+// trên Vercel (serverless) mỗi lần "cold start" kết nối lại, các request sau dùng lại kết nối đã có.
+let connecting = null;
+async function connectDB() {
+  if (mongoose.connection.readyState === 1) return;
+  connecting ??= mongoose.connect(process.env.MONGODB_URI);
+  try {
+    await connecting;
+  } catch (err) {
+    connecting = null; // lần sau thử kết nối lại
+    throw err;
+  }
+}
+app.use(async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Routes
 app.use("/api/v1", require("./routes/auth")); // /auth/tokens, /me
 app.use("/api/v1/users", require("./routes/users"));
@@ -45,15 +67,20 @@ app.use((err, req, res, next) => {
   fail(res, 500, "INTERNAL_ERROR", "Đã có lỗi phía server. Vui lòng thử lại sau.");
 });
 
-const PORT = Number(process.env.PORT || 3001);
+// Chạy trực tiếp (npm start / npm run dev) -> mở cổng như cũ.
+// Được require từ api/index.js trên Vercel -> chỉ export app, Vercel tự gọi app(req, res).
+if (require.main === module) {
+  const PORT = Number(process.env.PORT || 3001);
+  (async () => {
+    try {
+      await connectDB();
+      console.log("Connected to MongoDB");
+      app.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
+    } catch (err) {
+      console.error("MongoDB Error:", err.message);
+      process.exit(1);
+    }
+  })();
+}
 
-(async () => {
-  try {
-    await mongoose.connect(process.env.MONGODB_URI);
-    console.log("Connected to MongoDB");
-    app.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
-  } catch (err) {
-    console.error("MongoDB Error:", err.message);
-    process.exit(1);
-  }
-})();
+module.exports = app;
