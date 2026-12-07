@@ -1,4 +1,4 @@
-const express = require("express"); 
+﻿const express = require("express"); 
 const bcrypt = require("bcryptjs"); 
 const User = require("../models/User"); 
 const Role = require("../models/Role"); 
@@ -31,8 +31,34 @@ async function loadRole(req, res, next) {
   next(); 
 } 
   
-router.get("/", requirePermission("users:read"), async (req, res) => { /* 2.3 */ 
-}); 
+router.get("/", requirePermission("users:read"), async (req, res) => {
+  const q = req.query;
+  const details = [];
+  const { page, limit } = parsePaging(q, details);
+  const sort = parseSort(q.sort || "-createdAt", ["fullName", "email", "createdAt", "lastLoginAt"], details);
+  if (q.status && !["active", "locked"].includes(q.status))
+    details.push(detail("status", "INVALID_VALUE", "status phải là active hoặc locked."));
+  if (q.roleId && !isObjectId(q.roleId))
+    details.push(detail("roleId", "INVALID_VALUE", "roleId phải là ObjectId hợp lệ."));
+  if (q.q !== undefined && String(q.q).trim().length < 2)
+    details.push(detail("q", "INVALID_VALUE", "q phải có tối thiểu 2 ký tự."));
+  if (details.length) return fail(res, 400, "INVALID_QUERY_PARAMETER", "Tham số truy vấn không hợp lệ.", details);
+
+  const filter = { status: q.status || { $ne: "deleted" } };
+  if (q.roleId) filter.roles = q.roleId; // mảng chứa phần tử roleId
+  if (q.q) {
+    const re = { $regex: escapeRegex(String(q.q).trim()), $options: "i" };
+    filter.$or = [{ fullName: re }, { email: re }];
+  }
+
+  const [items, totalItems] = await Promise.all([
+    User.find(filter).sort({ ...sort, _id: 1 }).skip((page - 1) * limit).limit(limit).populate("roles"),
+    User.countDocuments(filter),
+  ]);
+  res.json({ data: items.map(userView), meta: pageMeta(page, limit, totalItems) });
+});
+
+
 router.post("/", requirePermission("users:create"), async (req, res) => { /* 2.4 
 */ }); 
 router.get("/:userId", requirePermission("users:read"), loadUser, (req, res) => res.json(userView(req.target))); 
